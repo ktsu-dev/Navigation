@@ -2,6 +2,7 @@
 
 Changes since v1.5.1:
 
+- Regenerate package validation suppressions after Polyfill 12 [patch] (matt-edmondson)
 - Clear, check and load a symlinked state file through its target [patch] (#122) (matt-edmondson)
 - Let a second concurrent first save replace the first one's state file [patch] (#108) (matt-edmondson)
 - Tell handlers when a failed undo or redo is rolled back [patch] (#119) (matt-edmondson)

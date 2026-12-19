@@ -123,7 +123,9 @@ public class JsonFilePersistenceProviderTests
 				await provider.ClearSavedStateAsync().ConfigureAwait(false);
 			}
 		});
-		Task reading = Task.Run(() =>
+		// Windows refuses to replace or delete a file another handle has open, so a raw reader there
+		// would make saves and clears fail for reasons of its own
+		Task reading = OperatingSystem.IsWindows() ? Task.CompletedTask : Task.Run(() =>
 		{
 			while (!stop.IsCancellationRequested)
 			{

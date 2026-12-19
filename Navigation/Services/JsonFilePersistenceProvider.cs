@@ -101,9 +101,11 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 	/// rather than fail with "already exists", so the last writer wins as it does once the file exists.
 	/// </summary>
 	/// <remarks>
-	/// Swaps to one file are serialized within the process. Windows refuses a rename onto a file that
-	/// another save is replacing at that moment ("Access to the path is denied"), and without the lock the
-	/// existence check below could also go stale before the move.
+	/// Swaps to one file, and <see cref="ClearSavedStateAsync"/>, are serialized within the process.
+	/// Windows refuses a rename onto a file that another save is replacing at that moment ("Access to the
+	/// path is denied"), and without the lock the existence check below could also go stale before the
+	/// move. Another process can still delete the file in between, so a replace that finds the file gone
+	/// falls back to a move.
 	/// </remarks>
 	private static void SwapIntoPlace(string tempPath, string filePath)
 	{
@@ -115,9 +117,8 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 
 	private static void SwapIntoPlaceUnlocked(string tempPath, string filePath)
 	{
-		if (File.Exists(filePath))
+		if (File.Exists(filePath) && TryReplace(tempPath, filePath))
 		{
-			File.Replace(tempPath, filePath, destinationBackupFileName: null);
 			return;
 		}
 
@@ -131,9 +132,31 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 		catch (IOException) when (File.Exists(filePath))
 		{
 			// Another save created the file after the check above
-			File.Replace(tempPath, filePath, destinationBackupFileName: null);
+			if (!TryReplace(tempPath, filePath))
+			{
+				// ...and something deleted it again before the replace
+				File.Move(tempPath, filePath);
+			}
 		}
 #endif
+	}
+
+	/// <summary>
+	/// Replaces <paramref name="filePath"/> with <paramref name="tempPath"/>, unless the file has been
+	/// deleted since the caller found it (ktsu-dev/Navigation#127).
+	/// </summary>
+	/// <returns><see langword="false"/> if <paramref name="filePath"/> no longer exists, so nothing was moved</returns>
+	private static bool TryReplace(string tempPath, string filePath)
+	{
+		try
+		{
+			File.Replace(tempPath, filePath, destinationBackupFileName: null);
+			return true;
+		}
+		catch (FileNotFoundException) when (!File.Exists(filePath) && File.Exists(tempPath))
+		{
+			return false;
+		}
 	}
 
 	/// <summary>
@@ -203,9 +226,8 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 	private static FileStream CreateTemporaryFile(string tempPath, string targetPath)
 	{
 #if NET7_0_OR_GREATER
-		if (!OperatingSystem.IsWindows() && File.Exists(targetPath))
+		if (!OperatingSystem.IsWindows() && TryGetUnixFileMode(targetPath, out UnixFileMode mode))
 		{
-			UnixFileMode mode = File.GetUnixFileMode(targetPath);
 			FileStream stream = new(tempPath, new FileStreamOptions
 			{
 				Mode = FileMode.CreateNew,
@@ -232,6 +254,33 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 #endif
 		return new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true);
 	}
+
+#if NET7_0_OR_GREATER
+	/// <summary>
+	/// Reads the mode of an existing state file. A state file deleted after the existence check, for
+	/// example by <see cref="ClearSavedStateAsync"/>, has no mode to keep, as if it had never existed
+	/// (ktsu-dev/Navigation#127).
+	/// </summary>
+	[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
+	private static bool TryGetUnixFileMode(string path, out UnixFileMode mode)
+	{
+		mode = default;
+		if (!File.Exists(path))
+		{
+			return false;
+		}
+
+		try
+		{
+			mode = File.GetUnixFileMode(path);
+			return true;
+		}
+		catch (FileNotFoundException)
+		{
+			return false;
+		}
+	}
+#endif
 
 	private static void TryDelete(string path)
 	{
@@ -304,9 +353,15 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 		// so the next save wrote a regular file the linked location never saw. Delete the state the
 		// link points at, and keep the link.
 		string targetPath = ResolveFinalTarget(_filePath);
-		if (File.Exists(targetPath))
+
+		// Under the swap's lock, so a clear in this process cannot land between a save's existence
+		// check and its replace (ktsu-dev/Navigation#127)
+		lock (StateFileLocks.For(targetPath))
 		{
-			File.Delete(targetPath);
+			if (File.Exists(targetPath))
+			{
+				File.Delete(targetPath);
+			}
 		}
 
 		return Task.CompletedTask;

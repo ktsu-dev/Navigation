@@ -1,4 +1,4 @@
-// Copyright (c) 2023-2026 ktsu-dev contributors
+﻿// Copyright (c) 2023-2026 ktsu-dev contributors
 
 namespace ktsu.Navigation.Test;
 
@@ -92,6 +92,68 @@ public class JsonFilePersistenceProviderTests
 			}
 		}
 	}
+
+	[TestMethod]
+	public async Task SaveStateAsync_RacingClearSavedStateAsync_NeverThrowsAndLeavesAWholeFile()
+	{
+		// Arrange: a clear could delete the state file between a save's existence check and its use of
+		// the file, when copying the file's mode or swapping the new state in, and the save threw
+		// FileNotFoundException. Either the save or the clear may win; the save must not throw.
+		JsonFilePersistenceProvider<NavigationItem> provider = new(_filePath!, RaceJsonOptions);
+		NavigationItem[] items = [new NavigationItem("a", "A")];
+		NavigationState<NavigationItem> state = new(items, 0);
+		await provider.SaveStateAsync(state).ConfigureAwait(false);
+
+		using CancellationTokenSource stop = new(TimeSpan.FromSeconds(2));
+		int saves = 0;
+
+		// Act
+		Task saving = Task.Run(async () =>
+		{
+			while (!stop.IsCancellationRequested)
+			{
+				await provider.SaveStateAsync(state).ConfigureAwait(false);
+				saves++;
+			}
+		});
+		Task clearing = Task.Run(async () =>
+		{
+			while (!stop.IsCancellationRequested)
+			{
+				await provider.ClearSavedStateAsync().ConfigureAwait(false);
+			}
+		});
+		// Windows refuses to replace or delete a file another handle has open, so a raw reader there
+		// would make saves and clears fail for reasons of its own
+		Task reading = OperatingSystem.IsWindows() ? Task.CompletedTask : Task.Run(() =>
+		{
+			while (!stop.IsCancellationRequested)
+			{
+				string json;
+				try
+				{
+					json = File.ReadAllText(_filePath!);
+				}
+				catch (FileNotFoundException)
+				{
+					continue;
+				}
+
+				// Whenever the file is there, it holds a whole save
+				Assert.IsNotNull(JsonSerializer.Deserialize<NavigationState<NavigationItem>>(json, RaceJsonOptions));
+			}
+		});
+
+		await Task.WhenAll(saving, clearing, reading).ConfigureAwait(false);
+
+		// Assert
+		Assert.IsGreaterThan(0, saves);
+		Assert.IsEmpty(GetTemporaryFiles());
+		await provider.SaveStateAsync(state).ConfigureAwait(false);
+		Assert.IsNotNull(await provider.LoadStateAsync().ConfigureAwait(false));
+	}
+
+	private static readonly JsonSerializerOptions RaceJsonOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
 
 	private string[] GetTemporaryFiles() =>
 		Directory.GetFiles(Path.GetDirectoryName(_filePath!)!, $"{Path.GetFileName(_filePath!)}.*.tmp");

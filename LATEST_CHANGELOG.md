@@ -1,6 +1,7 @@
-## v1.5.3-pre.1 (prerelease)
+## v1.5.3 (patch)
 
 Changes since v1.5.2:
 
-- Bump the ktsu group with 9 updates (dependabot[bot])
+- Read the racing state file raw only off Windows, where a reader blocks the swap (Claude)
+- Let a save racing ClearSavedStateAsync finish instead of throwing [patch] (Claude)
 

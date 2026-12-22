@@ -146,7 +146,7 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 			name = name[..length];
 		}
 
-		return string.IsNullOrEmpty(directory) ? name + suffix : Path.Combine(directory, name + suffix);
+		return string.IsNullOrEmpty(directory) ? name + suffix : Path.Join(directory, name + suffix);
 	}
 
 	/// <summary>

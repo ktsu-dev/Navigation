@@ -67,19 +67,30 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 		// Writing over the live file truncates it first, so a cancelled token, a crash or a full disk
 		// part way through the write destroyed the last good save. Write the new state next to it and
 		// swap it in only once it is complete and on disk.
-		string tempPath = $"{targetPath}.{Guid.NewGuid():N}.tmp";
+		string tempPath = GetTemporaryPath(targetPath, directory);
 		try
 		{
-			using (FileStream stream = CreateTemporaryFile(tempPath, targetPath))
+			bool created;
+			using (FileStream? stream = TryCreateTemporaryFile(tempPath, targetPath))
 			{
-				await stream.WriteAsync(bytes.AsMemory(), cancellationToken).ConfigureAwait(false);
-				await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+				created = stream is not null;
+				if (stream is not null)
+				{
+					await stream.WriteAsync(bytes.AsMemory(), cancellationToken).ConfigureAwait(false);
+					await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
 
-				// There is no asynchronous way to flush through the OS cache, and without it a power loss
-				// just after the swap below can still leave an empty file behind the new name
+					// There is no asynchronous way to flush through the OS cache, and without it a power loss
+					// just after the swap below can still leave an empty file behind the new name
 #pragma warning disable CA1849 // Call async methods when in an async method
-				stream.Flush(flushToDisk: true);
+					stream.Flush(flushToDisk: true);
 #pragma warning restore CA1849
+				}
+			}
+
+			if (!created)
+			{
+				await WriteInPlaceAsync(targetPath, bytes, cancellationToken).ConfigureAwait(false);
+				return;
 			}
 
 			cancellationToken.ThrowIfCancellationRequested();
@@ -94,6 +105,89 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 	}
 
 	private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
+	/// <summary>The longest file name, in UTF-8 bytes, that every supported file system accepts.</summary>
+	private const int MaxFileNameBytes = 255;
+
+	/// <summary>
+	/// Names the temporary file a save writes before swapping it in: the state file's name, a random
+	/// part and <c>.tmp</c>, in the state file's directory.
+	/// </summary>
+	/// <remarks>
+	/// The state file's name is shortened as far as needed for the whole name to fit in
+	/// <see cref="MaxFileNameBytes"/>. Otherwise a state file whose own name was valid failed to save
+	/// with a <see cref="PathTooLongException"/> naming a file the caller never asked for
+	/// (ktsu-dev/Navigation#111). The limit is counted in UTF-8 bytes, as Linux and macOS count it,
+	/// which is never fewer than the UTF-16 units Windows counts.
+	/// </remarks>
+	private static string GetTemporaryPath(string targetPath, string? directory)
+	{
+		string suffix = $".{Guid.NewGuid():N}.tmp";
+		string name = Path.GetFileName(targetPath);
+		int budget = MaxFileNameBytes - suffix.Length;
+
+		if (Utf8NoBom.GetByteCount(name) > budget)
+		{
+			int length = 0;
+			int bytes = 0;
+			while (length < name.Length)
+			{
+				int width = char.IsHighSurrogate(name[length]) && length + 1 < name.Length ? 2 : 1;
+				int widthBytes = Utf8NoBom.GetByteCount(name.ToCharArray(length, width));
+				if (bytes + widthBytes > budget)
+				{
+					break;
+				}
+
+				bytes += widthBytes;
+				length += width;
+			}
+
+			name = name[..length];
+		}
+
+		return string.IsNullOrEmpty(directory) ? name + suffix : Path.Combine(directory, name + suffix);
+	}
+
+	/// <summary>
+	/// Creates the temporary file, or returns <see langword="null"/> when none can be created next to
+	/// the state file.
+	/// </summary>
+	/// <remarks>
+	/// Nothing has been written at that point. A directory the caller may not create files in, such as
+	/// one holding a pre-provisioned state file in a root-owned folder, or a path with no room for a
+	/// second name, saved in place before the swap was added, so the caller keeps saving there
+	/// (ktsu-dev/Navigation#111).
+	/// </remarks>
+	private static FileStream? TryCreateTemporaryFile(string tempPath, string targetPath)
+	{
+		try
+		{
+			return CreateTemporaryFile(tempPath, targetPath);
+		}
+		catch (Exception ex) when (ex is UnauthorizedAccessException or PathTooLongException)
+		{
+			TryDelete(tempPath);
+			return null;
+		}
+	}
+
+	/// <summary>
+	/// Writes the state over the state file itself, for when no temporary file can be created next to
+	/// it. This is how every save worked before the swap was added: the file keeps its mode, but a save
+	/// interrupted part way leaves it incomplete.
+	/// </summary>
+	private static async Task WriteInPlaceAsync(string targetPath, byte[] bytes, CancellationToken cancellationToken)
+	{
+		cancellationToken.ThrowIfCancellationRequested();
+
+		using FileStream stream = new(targetPath, FileMode.Create, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true);
+		await stream.WriteAsync(bytes.AsMemory(), cancellationToken).ConfigureAwait(false);
+		await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+#pragma warning disable CA1849 // Call async methods when in an async method
+		stream.Flush(flushToDisk: true);
+#pragma warning restore CA1849
+	}
 
 	/// <summary>
 	/// Moves a complete temporary file over the state file, whether or not the state file exists yet.

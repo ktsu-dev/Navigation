@@ -67,4 +67,10 @@
     <Left>lib/net9.0/ktsu.Navigation.dll</Left>
     <Right>lib/net10.0/ktsu.Navigation.dll</Right>
   </Suppression>
+  <Suppression>
+    <DiagnosticId>CP0015</DiagnosticId>
+    <Target>M:ktsu.Navigation.Services.JsonFilePersistenceProvider`1.LoadStateAsync(System.Threading.CancellationToken):[T:System.Runtime.CompilerServices.AsyncStateMachineAttribute]</Target>
+    <Left>lib/netstandard2.1/ktsu.Navigation.dll</Left>
+    <Right>lib/net8.0/ktsu.Navigation.dll</Right>
+  </Suppression>
 </Suppressions>

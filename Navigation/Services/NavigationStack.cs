@@ -18,7 +18,10 @@ using ktsu.Navigation.Models;
 /// <remarks>
 /// Initializes a new instance of the <see cref="Navigation{T}"/> class.
 /// Every read and write of the history and current index happens under one private lock, so the stack can
-/// be used from several threads. <see cref="NavigationChanged"/> is raised after the lock is released.
+/// be used from several threads. <see cref="NavigationChanged"/> is raised after the lock is released, and so is
+/// the undo/redo provider's <c>StateChanged</c>, which the provider raises when an action is registered: a handler
+/// for either can read the stack from another thread without waiting on the lock. Only another change to this
+/// stack waits until the action has been registered.
 /// </remarks>
 /// <param name="undoRedoProvider">Optional undo/redo provider</param>
 /// <param name="persistenceProvider">Optional persistence provider</param>
@@ -27,6 +30,13 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	private readonly List<T> _items = [];
 	private int _currentIndex = -1;
 	private readonly Lock _sync = new();
+
+	/// <summary>
+	/// Held from a change to the stack until its undo action has been registered, so actions reach the provider in the
+	/// order the changes were made, without holding <see cref="_sync"/> while the provider raises its events. Always
+	/// taken before <see cref="_sync"/>, never while holding it.
+	/// </summary>
+	private readonly Lock _registerSync = new();
 
 	/// <summary>
 	/// The threads raising <see cref="NavigationChanged"/> from an undo or redo of this stack, with how deeply each is
@@ -94,22 +104,28 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 		Ensure.NotNull(item);
 
 		T? previousItem;
-		lock (_sync)
+		lock (_registerSync)
 		{
-			previousItem = CurrentUnlocked;
-			int beforeIndex = _currentIndex;
-			List<T>? beforeItems = SnapshotForUndo();
-
-			// Remove any forward history when navigating to a new item
-			if (_currentIndex < _items.Count - 1)
+			NavigateToAction<T>? action;
+			lock (_sync)
 			{
-				_items.RemoveRange(_currentIndex + 1, _items.Count - _currentIndex - 1);
+				previousItem = CurrentUnlocked;
+				int beforeIndex = _currentIndex;
+				List<T>? beforeItems = SnapshotForUndo();
+
+				// Remove any forward history when navigating to a new item
+				if (_currentIndex < _items.Count - 1)
+				{
+					_items.RemoveRange(_currentIndex + 1, _items.Count - _currentIndex - 1);
+				}
+
+				_items.Add(item);
+				_currentIndex = _items.Count - 1;
+
+				action = CreateUndoAction(beforeItems, beforeIndex, $"Navigate to {item.DisplayName}");
 			}
 
-			_items.Add(item);
-			_currentIndex = _items.Count - 1;
-
-			RegisterUndo(beforeItems, beforeIndex, $"Navigate to {item.DisplayName}");
+			RegisterUndo(action);
 		}
 
 		OnNavigationChanged(NavigationType.NavigateTo, previousItem, item);
@@ -120,20 +136,26 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	{
 		T? previousItem;
 		T? currentItem;
-		lock (_sync)
+		lock (_registerSync)
 		{
-			if (_currentIndex <= 0)
+			NavigateToAction<T>? action;
+			lock (_sync)
 			{
-				return default;
+				if (_currentIndex <= 0)
+				{
+					return default;
+				}
+
+				previousItem = CurrentUnlocked;
+				int beforeIndex = _currentIndex;
+				List<T>? beforeItems = SnapshotForUndo();
+				_currentIndex--;
+				currentItem = CurrentUnlocked;
+
+				action = CreateUndoAction(beforeItems, beforeIndex, $"Go back to {currentItem?.DisplayName}");
 			}
 
-			previousItem = CurrentUnlocked;
-			int beforeIndex = _currentIndex;
-			List<T>? beforeItems = SnapshotForUndo();
-			_currentIndex--;
-			currentItem = CurrentUnlocked;
-
-			RegisterUndo(beforeItems, beforeIndex, $"Go back to {currentItem?.DisplayName}");
+			RegisterUndo(action);
 		}
 
 		OnNavigationChanged(NavigationType.GoBack, previousItem, currentItem);
@@ -145,20 +167,26 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	{
 		T? previousItem;
 		T? currentItem;
-		lock (_sync)
+		lock (_registerSync)
 		{
-			if (_currentIndex >= _items.Count - 1)
+			NavigateToAction<T>? action;
+			lock (_sync)
 			{
-				return default;
+				if (_currentIndex >= _items.Count - 1)
+				{
+					return default;
+				}
+
+				previousItem = CurrentUnlocked;
+				int beforeIndex = _currentIndex;
+				List<T>? beforeItems = SnapshotForUndo();
+				_currentIndex++;
+				currentItem = CurrentUnlocked;
+
+				action = CreateUndoAction(beforeItems, beforeIndex, $"Go forward to {currentItem?.DisplayName}");
 			}
 
-			previousItem = CurrentUnlocked;
-			int beforeIndex = _currentIndex;
-			List<T>? beforeItems = SnapshotForUndo();
-			_currentIndex++;
-			currentItem = CurrentUnlocked;
-
-			RegisterUndo(beforeItems, beforeIndex, $"Go forward to {currentItem?.DisplayName}");
+			RegisterUndo(action);
 		}
 
 		OnNavigationChanged(NavigationType.GoForward, previousItem, currentItem);
@@ -169,15 +197,21 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	public void Clear()
 	{
 		T? previousItem;
-		lock (_sync)
+		lock (_registerSync)
 		{
-			previousItem = CurrentUnlocked;
-			int beforeIndex = _currentIndex;
-			List<T>? beforeItems = _items.Count > 0 ? SnapshotForUndo() : null;
-			_items.Clear();
-			_currentIndex = -1;
+			NavigateToAction<T>? action;
+			lock (_sync)
+			{
+				previousItem = CurrentUnlocked;
+				int beforeIndex = _currentIndex;
+				List<T>? beforeItems = _items.Count > 0 ? SnapshotForUndo() : null;
+				_items.Clear();
+				_currentIndex = -1;
 
-			RegisterUndo(beforeItems, beforeIndex, "Clear navigation history");
+				action = CreateUndoAction(beforeItems, beforeIndex, "Clear navigation history");
+			}
+
+			RegisterUndo(action);
 		}
 
 		OnNavigationChanged(NavigationType.Clear, previousItem, default);
@@ -278,26 +312,32 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 
 		T? previousItem;
 		T? currentItem;
-		lock (_sync)
+		lock (_registerSync)
 		{
-			// A load that matches the stack changes nothing, so it records no undo step that would itself do nothing
-			// and raises no event from the current page to itself. Items are compared by reference, as RestoreState
-			// compares them
-			if (currentIndex == _currentIndex && IsSameItems(items))
+			NavigateToAction<T>? action;
+			lock (_sync)
 			{
-				return true;
+				// A load that matches the stack changes nothing, so it records no undo step that would itself do
+				// nothing and raises no event from the current page to itself. Items are compared by reference, as
+				// RestoreState compares them
+				if (currentIndex == _currentIndex && IsSameItems(items))
+				{
+					return true;
+				}
+
+				previousItem = CurrentUnlocked;
+				int beforeIndex = _currentIndex;
+				List<T>? beforeItems = SnapshotForUndo();
+
+				// Replace the stack directly rather than through the public Clear(), so a load raises a single
+				// NavigateTo event from the page that was current before it, not a Clear followed by a NavigateTo.
+				ReplaceItems(items, currentIndex);
+				currentItem = CurrentUnlocked;
+
+				action = CreateUndoAction(beforeItems, beforeIndex, "Load navigation state");
 			}
 
-			previousItem = CurrentUnlocked;
-			int beforeIndex = _currentIndex;
-			List<T>? beforeItems = SnapshotForUndo();
-
-			// Replace the stack directly rather than through the public Clear(), so a load raises a single
-			// NavigateTo event from the page that was current before it, not a Clear followed by a NavigateTo.
-			ReplaceItems(items, currentIndex);
-			currentItem = CurrentUnlocked;
-
-			RegisterUndo(beforeItems, beforeIndex, "Load navigation state");
+			RegisterUndo(action);
 		}
 
 		OnNavigationChanged(NavigationType.NavigateTo, previousItem, currentItem);
@@ -464,25 +504,36 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	private List<T>? SnapshotForUndo() => undoRedoProvider != null ? [.. _items] : null;
 
 	/// <summary>
-	/// Records the change just made as one undoable action, so an undo restores exactly the stack the
-	/// change started from instead of an older snapshot
+	/// Builds the undoable action for the change just made, so an undo restores exactly the stack the change started
+	/// from instead of an older snapshot; the caller holds <see cref="_sync"/>
 	/// </summary>
 	/// <param name="beforeItems">The items before the change, from <see cref="SnapshotForUndo"/>; null records nothing</param>
 	/// <param name="beforeIndex">The current index before the change</param>
 	/// <param name="description">A description of the change</param>
-	/// <remarks>
-	/// Called under the lock, so actions reach the provider in the order the changes were made. Nothing is recorded
-	/// for a change made by a <see cref="NavigationChanged"/> handler while this stack is restoring an undo or redo.
-	/// </remarks>
-	private void RegisterUndo(List<T>? beforeItems, int beforeIndex, string description)
-	{
-		if (undoRedoProvider == null || beforeItems == null || _restoringThreads.ContainsKey(Environment.CurrentManagedThreadId))
-		{
-			return;
-		}
+	/// <returns>
+	/// The action, or null when there is nothing to record, including a change made by a
+	/// <see cref="NavigationChanged"/> handler while this stack is restoring an undo or redo
+	/// </returns>
+	private NavigateToAction<T>? CreateUndoAction(List<T>? beforeItems, int beforeIndex, string description) =>
+		undoRedoProvider == null || beforeItems == null || _restoringThreads.ContainsKey(Environment.CurrentManagedThreadId)
+			? null
+			: new(this, beforeIndex, beforeItems, _currentIndex, [.. _items], description);
 
-		NavigateToAction<T> action = new(this, beforeIndex, beforeItems, _currentIndex, [.. _items], description);
-		undoRedoProvider.RegisterAction(action, description);
+	/// <summary>
+	/// Registers an action built by <see cref="CreateUndoAction"/> with the provider
+	/// </summary>
+	/// <param name="action">The action, or null to record nothing</param>
+	/// <remarks>
+	/// Called holding <see cref="_registerSync"/> but not <see cref="_sync"/>, so actions reach the provider in the
+	/// order the changes were made while the provider's <c>StateChanged</c> handlers can still read the stack from
+	/// another thread.
+	/// </remarks>
+	private void RegisterUndo(NavigateToAction<T>? action)
+	{
+		if (action != null)
+		{
+			undoRedoProvider?.RegisterAction(action, action.Description);
+		}
 	}
 
 	/// <summary>

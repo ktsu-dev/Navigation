@@ -218,6 +218,106 @@ public class JsonFilePersistenceProviderTests
 		Assert.IsEmpty(GetTemporaryFiles());
 	}
 
+	/// <summary>
+	/// A state file name long enough that its name plus the temporary file's suffix passed the
+	/// 255-byte limit failed to save with PathTooLongException naming the temporary file
+	/// (ktsu-dev/Navigation#111).
+	/// </summary>
+	[TestMethod]
+	public async Task SaveStateAsync_WithALongFileName_Saves()
+	{
+		// Arrange: 245 bytes, within every file system's limit, with multi-byte characters at the end
+		// so the shortened name must not split one
+		string directory = Path.Combine(Path.GetTempPath(), $"navigation-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(directory);
+		try
+		{
+			string name = new string('s', 225) + "ééééé" + ".json";
+			string filePath = Path.Combine(directory, name);
+			JsonFilePersistenceProvider<NavigationItem> provider = new(filePath);
+			Navigation<NavigationItem> navigation = new(null, provider);
+			navigation.NavigateTo(new NavigationItem("a", "A"));
+			await navigation.SaveStateAsync().ConfigureAwait(false);
+			navigation.NavigateTo(new NavigationItem("b", "B"));
+
+			// Act
+			await navigation.SaveStateAsync().ConfigureAwait(false);
+
+			// Assert
+			Navigation<NavigationItem> restored = new(null, provider);
+			Assert.IsTrue(await restored.LoadStateAsync().ConfigureAwait(false));
+			Assert.AreEqual("b", restored.Current?.Id);
+			CollectionAssert.AreEqual(new[] { filePath }, Directory.GetFiles(directory), "Saving left a temporary file behind.");
+		}
+		finally
+		{
+			Directory.Delete(directory, recursive: true);
+		}
+	}
+
+	/// <summary>
+	/// A pre-provisioned state file the user may write, in a directory where they may not create
+	/// files, saved in place before the temporary-file swap and then failed with
+	/// UnauthorizedAccessException naming the temporary file (ktsu-dev/Navigation#111).
+	/// </summary>
+	[TestMethod]
+	public async Task SaveStateAsync_WritableFileInAReadOnlyDirectory_SavesInPlace()
+	{
+		if (OperatingSystem.IsWindows())
+		{
+			Assert.Inconclusive("Unix directory modes do not apply on Windows.");
+			return;
+		}
+
+		// Arrange
+		string directory = Path.Combine(Path.GetTempPath(), $"navigation-{Guid.NewGuid():N}");
+		Directory.CreateDirectory(directory);
+		string filePath = Path.Combine(directory, "state.json");
+		const UnixFileMode ownerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+		try
+		{
+			JsonFilePersistenceProvider<NavigationItem> provider = new(filePath);
+			Navigation<NavigationItem> navigation = new(null, provider);
+			navigation.NavigateTo(new NavigationItem("a", "A"));
+			await navigation.SaveStateAsync().ConfigureAwait(false);
+			File.SetUnixFileMode(filePath, ownerOnly);
+			File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+
+			string probe = Path.Combine(directory, "probe");
+			try
+			{
+				using (File.Create(probe))
+				{
+				}
+
+				File.Delete(probe);
+				Assert.Inconclusive("The test process can create files in a read-only directory, for example because it runs as root.");
+				return;
+			}
+			catch (UnauthorizedAccessException)
+			{
+				// The directory refuses new files, as the test needs
+			}
+
+			navigation.NavigateTo(new NavigationItem("b", "B"));
+
+			// Act
+			await navigation.SaveStateAsync().ConfigureAwait(false);
+
+			// Assert
+			Navigation<NavigationItem> restored = new(null, provider);
+			Assert.IsTrue(await restored.LoadStateAsync().ConfigureAwait(false));
+			Assert.AreEqual("b", restored.Current?.Id);
+			Assert.AreEqual(ownerOnly, File.GetUnixFileMode(filePath), "Saving in place changed the state file's mode.");
+			CollectionAssert.AreEqual(new[] { filePath }, Directory.GetFiles(directory));
+		}
+		finally
+		{
+			File.SetUnixFileMode(directory, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+			Directory.Delete(directory, recursive: true);
+		}
+	}
+
 	[TestMethod]
 	public async Task SaveStateAsync_OverARestrictedSave_KeepsItsPermissions()
 	{

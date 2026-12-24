@@ -1,8 +1,8 @@
 // Copyright (c) 2023-2026 ktsu-dev contributors
 
+#if !NET6_0_OR_GREATER
 namespace ktsu.Navigation.Services;
 
-#if !NET6_0_OR_GREATER
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
@@ -60,7 +60,7 @@ internal static class NativeMethods
 	private static string? TryReadLink(string path)
 	{
 		byte[] encodedPath = Encoding.UTF8.GetBytes(path + '\0');
-		byte[] buffer = new byte[4096];
+		byte[] buffer = new byte[256];
 		try
 		{
 			while (true)

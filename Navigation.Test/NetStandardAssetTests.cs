@@ -38,7 +38,7 @@ public sealed class NetStandardAssetTests
 
 			// Assert
 			Assert.AreEqual(ownerOnly, File.GetUnixFileMode(path), "Saving made a 0600 state file readable by others.");
-			StringAssert.Contains(await File.ReadAllTextAsync(path).ConfigureAwait(false), "\"a\"", "The new state was not saved.");
+			Assert.Contains("\"a\"", await File.ReadAllTextAsync(path).ConfigureAwait(false), "The new state was not saved.");
 			Assert.HasCount(1, Directory.GetFiles(directory), "A temporary file was left behind.");
 		}
 		finally
@@ -65,7 +65,7 @@ public sealed class NetStandardAssetTests
 
 			// Assert
 			Assert.IsNotNull(new FileInfo(link).LinkTarget, "Saving replaced the symbolic link with a regular file.");
-			StringAssert.Contains(await File.ReadAllTextAsync(target).ConfigureAwait(false), "\"a\"", "The link's target did not receive the new state.");
+			Assert.Contains("\"a\"", await File.ReadAllTextAsync(target).ConfigureAwait(false), "The link's target did not receive the new state.");
 			Assert.HasCount(2, Directory.GetFiles(directory), "A temporary file was left behind.");
 		}
 		finally
@@ -96,7 +96,70 @@ public sealed class NetStandardAssetTests
 			// Assert
 			Assert.IsNotNull(new FileInfo(link).LinkTarget, "Saving replaced the first link with a regular file.");
 			Assert.IsNotNull(new FileInfo(middle).LinkTarget, "Saving replaced the second link with a regular file.");
-			StringAssert.Contains(await File.ReadAllTextAsync(target).ConfigureAwait(false), "\"a\"", "The final target did not receive the new state.");
+			Assert.Contains("\"a\"", await File.ReadAllTextAsync(target).ConfigureAwait(false), "The final target did not receive the new state.");
+		}
+		finally
+		{
+			Directory.Delete(directory, recursive: true);
+		}
+	}
+
+	[TestMethod]
+	public async Task SaveStateAsync_ThroughALinkLongerThanTheFirstReadBuffer_WritesItsTarget()
+	{
+		// Arrange
+		string directory = CreateTemporaryDirectory();
+		try
+		{
+			string nested = Directory.CreateDirectory(Path.Combine(directory, new string('d', 120), new string('e', 120), new string('f', 120))).FullName;
+			string target = Path.Combine(nested, "real.json");
+			string link = Path.Combine(directory, "state.json");
+			await File.WriteAllTextAsync(target, "{}").ConfigureAwait(false);
+			CreateSymbolicLinkOrSkip(link, target);
+			NetStandardProvider provider = new(link);
+
+			// Act
+			await provider.SaveAsync("a").ConfigureAwait(false);
+
+			// Assert
+			Assert.IsNotNull(new FileInfo(link).LinkTarget, "Saving replaced the symbolic link with a regular file.");
+			Assert.Contains("\"a\"", await File.ReadAllTextAsync(target).ConfigureAwait(false), "The link's target did not receive the new state.");
+		}
+		finally
+		{
+			Directory.Delete(directory, recursive: true);
+		}
+	}
+
+	[TestMethod]
+	public async Task SaveStateAsync_ThroughLinksThatLoop_FailsAndKeepsTheLinks()
+	{
+		// Arrange
+		string directory = CreateTemporaryDirectory();
+		try
+		{
+			string first = Path.Combine(directory, "state.json");
+			string second = Path.Combine(directory, "other.json");
+			CreateSymbolicLinkOrSkip(first, "other.json");
+			CreateSymbolicLinkOrSkip(second, "state.json");
+			NetStandardProvider provider = new(first);
+
+			// Act
+			Exception? failure = null;
+			try
+			{
+				await provider.SaveAsync("a").ConfigureAwait(false);
+			}
+			catch (IOException ex)
+			{
+				failure = ex;
+			}
+
+			// Assert
+			Assert.IsNotNull(failure, "Saving through links that loop did not fail as writing through them would.");
+			Assert.IsNotNull(new FileInfo(first).LinkTarget, "Saving replaced the first link.");
+			Assert.IsNotNull(new FileInfo(second).LinkTarget, "Saving replaced the second link.");
+			Assert.HasCount(2, Directory.GetFileSystemEntries(directory), "A temporary file was left behind.");
 		}
 		finally
 		{
@@ -145,7 +208,7 @@ public sealed class NetStandardAssetTests
 			await provider.SaveAsync("a").ConfigureAwait(false);
 
 			// Assert
-			StringAssert.Contains(await File.ReadAllTextAsync(path).ConfigureAwait(false), "\"a\"");
+			Assert.Contains("\"a\"", await File.ReadAllTextAsync(path).ConfigureAwait(false));
 			Assert.HasCount(1, Directory.GetFiles(directory), "A temporary file was left behind.");
 		}
 		finally

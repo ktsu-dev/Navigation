@@ -4,6 +4,9 @@ namespace ktsu.Navigation.Services;
 
 using System;
 using System.IO;
+#if !NET7_0_OR_GREATER
+using System.Runtime.InteropServices;
+#endif
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -212,7 +215,7 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 
 		return file.ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? path;
 #else
-		return path;
+		return NativeMethods.ResolveFinalTarget(path);
 #endif
 	}
 
@@ -251,6 +254,14 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 
 			return stream;
 		}
+#else
+		// No UnixFileMode on the netstandard assets (ktsu-dev/Navigation#129). Copying the target
+		// gives the temporary file its mode from creation onward, and the new state then replaces
+		// the copied bytes.
+		if (!RuntimeInformation.IsOSPlatform(OSPlatform.Windows) && TryCopyFile(targetPath, tempPath))
+		{
+			return new FileStream(tempPath, FileMode.Truncate, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true);
+		}
 #endif
 		return new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, bufferSize: 4096, useAsync: true);
 	}
@@ -276,6 +287,31 @@ public class JsonFilePersistenceProvider<T> : IPersistenceProvider<T> where T : 
 			return true;
 		}
 		catch (FileNotFoundException)
+		{
+			return false;
+		}
+	}
+#endif
+
+#if !NET7_0_OR_GREATER
+	/// <summary>
+	/// Copies an existing state file, mode included. A state file deleted after the existence check,
+	/// for example by <see cref="ClearSavedStateAsync"/>, has no mode to keep, as if it had never
+	/// existed (ktsu-dev/Navigation#127).
+	/// </summary>
+	private static bool TryCopyFile(string sourcePath, string destinationPath)
+	{
+		if (!File.Exists(sourcePath))
+		{
+			return false;
+		}
+
+		try
+		{
+			File.Copy(sourcePath, destinationPath, overwrite: false);
+			return true;
+		}
+		catch (FileNotFoundException) when (!File.Exists(sourcePath))
 		{
 			return false;
 		}

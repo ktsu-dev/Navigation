@@ -10,4 +10,17 @@
   <ItemGroup>
     <ProjectReference Include="..\Navigation\Navigation.csproj" />
   </ItemGroup>
+
+  <!--
+    The netstandard2.1 asset, which NetStandardAssetTests loads beside the net10.0 build so that
+    code compiled only for older frameworks is tested too (ktsu-dev/Navigation#129)
+  -->
+  <ItemGroup>
+    <ProjectReference Include="..\Navigation\Navigation.csproj" SetTargetFramework="TargetFramework=netstandard2.1" ReferenceOutputAssembly="false" OutputItemType="NetStandardNavigationAsset" />
+    <PackageReference Include="System.Text.Json" />
+  </ItemGroup>
+
+  <Target Name="CopyNetStandardNavigationAsset" AfterTargets="Build">
+    <Copy SourceFiles="@(NetStandardNavigationAsset)" DestinationFolder="$(OutDir)netstandard2.1" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

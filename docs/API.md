@@ -41,6 +41,25 @@ public interface INavigation<T> where T : class, INavigationItem
 
 ---
 
+### IPersistentNavigation&lt;T&gt;
+
+A navigation stack whose state can be saved and loaded. `Navigation<T>` implements it, and the factory's
+persistence-taking overloads return it, so persistence needs no cast to the concrete class. Nothing is saved
+automatically.
+
+```csharp
+public interface IPersistentNavigation<T> : INavigation<T> where T : class, INavigationItem
+```
+
+#### Methods
+
+| Method                                                          | Return Type  | Description                                                                 |
+| --------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------- |
+| `SaveStateAsync(CancellationToken cancellationToken = default)` | `Task`       | Saves the current navigation state using the persistence provider           |
+| `LoadStateAsync(CancellationToken cancellationToken = default)` | `Task<bool>` | Loads navigation state, returning false and leaving the stack if none valid |
+
+---
+
 ### INavigationItem
 
 Contract for items that can be stored in a navigation stack.
@@ -164,7 +183,7 @@ public interface IUndoableAction
 Main implementation of the navigation stack.
 
 ```csharp
-public class Navigation<T> : INavigation<T> where T : class, INavigationItem
+public class Navigation<T> : IPersistentNavigation<T> where T : class, INavigationItem
 ```
 
 #### Constructors
@@ -318,10 +337,10 @@ public NavigationStackFactory(IUndoRedoProvider? defaultUndoRedoProvider = null,
 
 | Method                                                                   | Return Type      | Description                                                 |
 | ------------------------------------------------------------------------ | ---------------- | ----------------------------------------------------------- |
-| `CreateNavigationStack<T>()`                                             | `INavigation<T>` | Creates a navigation stack with default providers           |
-| `CreateNavigationStack<T>(IUndoRedoProvider?, IPersistenceProvider<T>?)` | `INavigation<T>` | Creates a navigation stack with specific providers          |
+| `CreateNavigationStack<T>()`                                             | `IPersistentNavigation<T>` | Creates a navigation stack with default providers           |
+| `CreateNavigationStack<T>(IUndoRedoProvider?, IPersistenceProvider<T>?)` | `IPersistentNavigation<T>` | Creates a navigation stack with specific providers          |
 | `CreateNavigationStack<T>(IUndoRedoProvider)`                            | `INavigation<T>` | Creates a navigation stack with only an undo/redo provider  |
-| `CreateNavigationStack<T>(IPersistenceProvider<T>)`                      | `INavigation<T>` | Creates a navigation stack with only a persistence provider |
+| `CreateNavigationStack<T>(IPersistenceProvider<T>)`                      | `IPersistentNavigation<T>` | Creates a navigation stack with only a persistence provider |
 | `CreateBasicNavigationStack<T>()`                                        | `INavigation<T>` | Creates a basic navigation stack without any providers      |
 
 ## Events and Delegates

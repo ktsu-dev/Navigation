@@ -679,6 +679,89 @@ public class NavigationStackTests
 	}
 
 	[TestMethod]
+	public void Undo_WithAHandlerThatNavigatesASiblingStackOnTheSameProvider_KeepsTheRedoHistory()
+	{
+		// Arrange: a detail pane follows the master's selection, and both stacks share the factory's provider (#101)
+		NavigationStackFactory factory = new(_undoRedoProvider!);
+		INavigation<NavigationItem> master = factory.CreateNavigationStack<NavigationItem>();
+		INavigation<NavigationItem> detail = factory.CreateNavigationStack<NavigationItem>();
+		master.NavigationChanged += (_, e) =>
+		{
+			if (e.CurrentItem != null)
+			{
+				detail.NavigateTo(new NavigationItem("d-" + e.CurrentItem.Id, "D " + e.CurrentItem.Id));
+			}
+		};
+		master.NavigateTo(new NavigationItem("a", "A"));
+		master.NavigateTo(new NavigationItem("b", "B"));
+		master.NavigateTo(new NavigationItem("c", "C"));
+		Assert.HasCount(6, _undoRedoProvider!.GetUndoStack());
+
+		// Act: undo the detail navigation, then the master's own, whose handler navigates the detail stack
+		Assert.IsTrue(_undoRedoProvider.Undo());
+		Assert.IsTrue(_undoRedoProvider.Undo());
+
+		// Assert: the detail navigation made during the undo is not recorded, so nothing is lost from the redo stack
+		Assert.AreEqual("b", master.Current?.Id);
+		Assert.HasCount(4, _undoRedoProvider.GetUndoStack());
+		Assert.HasCount(2, _undoRedoProvider.GetRedoStack());
+
+		while (_undoRedoProvider.Redo())
+		{
+			// Each Redo() moves one entry forward; keep going until the redo stack is empty
+		}
+
+		Assert.AreEqual("c", master.Current?.Id);
+	}
+
+	[TestMethod]
+	public void Undo_WithAHandlerThatNavigatesASiblingStackOfAnotherItemType_KeepsTheRedoHistory()
+	{
+		// Arrange: the guard is per provider, so it holds across stacks whose item types differ
+		Navigation<DocumentPageItem> detail = new(_undoRedoProvider);
+		_navigation!.NavigationChanged += (_, e) =>
+		{
+			if (e.CurrentItem != null)
+			{
+				detail.NavigateTo(new DocumentPageItem("d-" + e.CurrentItem.Id, "D " + e.CurrentItem.Id));
+			}
+		};
+		_navigation.NavigateTo(new NavigationItem("a", "A"));
+		_navigation.NavigateTo(new NavigationItem("b", "B"));
+
+		// Act
+		Assert.IsTrue(_undoRedoProvider!.Undo());
+		Assert.IsTrue(_undoRedoProvider.Undo());
+
+		// Assert
+		Assert.AreEqual("a", _navigation.Current?.Id);
+		Assert.HasCount(2, _undoRedoProvider.GetRedoStack());
+	}
+
+	[TestMethod]
+	public void NavigateTo_OnAStackWithAnotherProvider_DuringAnUndo_IsStillRecorded()
+	{
+		// Arrange: a stack on its own provider is not part of the undo being applied
+		SimpleUndoRedoProvider otherProvider = new();
+		Navigation<NavigationItem> other = new(otherProvider);
+		_navigation!.NavigationChanged += (_, e) =>
+		{
+			if (e.CurrentItem != null)
+			{
+				other.NavigateTo(new NavigationItem("o-" + e.CurrentItem.Id, "O " + e.CurrentItem.Id));
+			}
+		};
+		_navigation.NavigateTo(new NavigationItem("a", "A"));
+		_navigation.NavigateTo(new NavigationItem("b", "B"));
+
+		// Act
+		Assert.IsTrue(_undoRedoProvider!.Undo());
+
+		// Assert
+		Assert.HasCount(3, otherProvider.GetUndoStack());
+	}
+
+	[TestMethod]
 	public void NavigateTo_FromAHandlerOutsideUndo_IsStillRecorded()
 	{
 		// Arrange

@@ -38,13 +38,6 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	/// </summary>
 	private readonly Lock _registerSync = new();
 
-	/// <summary>
-	/// The threads raising <see cref="NavigationChanged"/> from an undo or redo of this stack, with how deeply each is
-	/// nested, so a handler that navigates in response is not recorded as a new action in the middle of the undo or
-	/// redo. Guarded by <see cref="_sync"/>.
-	/// </summary>
-	private readonly Dictionary<int, int> _restoringThreads = [];
-
 	/// <inheritdoc />
 	public T? Current
 	{
@@ -397,12 +390,12 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 			currentItem = CurrentUnlocked;
 		}
 
-		// A handler that redirects here would otherwise register an action while the provider is still applying
-		// this one, which clears the redo history and leaves an undo entry that only re-applies the redirect
-		int thread = Environment.CurrentManagedThreadId;
-		lock (_sync)
+		// A handler that redirects here, or navigates another stack on the same provider, would otherwise register an
+		// action while the provider is still applying this one, which clears the redo history and leaves an undo
+		// entry that only re-applies the redirect (#95, #101)
+		if (undoRedoProvider != null)
 		{
-			_restoringThreads[thread] = _restoringThreads.GetValueOrDefault(thread) + 1;
+			UndoRedoRestoreGuard.Enter(undoRedoProvider);
 		}
 
 		try
@@ -432,12 +425,9 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 		}
 		finally
 		{
-			lock (_sync)
+			if (undoRedoProvider != null)
 			{
-				if (--_restoringThreads[thread] == 0)
-				{
-					_restoringThreads.Remove(thread);
-				}
+				UndoRedoRestoreGuard.Exit(undoRedoProvider);
 			}
 		}
 	}
@@ -512,10 +502,11 @@ public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersiste
 	/// <param name="description">A description of the change</param>
 	/// <returns>
 	/// The action, or null when there is nothing to record, including a change made by a
-	/// <see cref="NavigationChanged"/> handler while this stack is restoring an undo or redo
+	/// <see cref="NavigationChanged"/> handler while this stack, or another stack on the same provider, is restoring
+	/// an undo or redo
 	/// </returns>
 	private NavigateToAction<T>? CreateUndoAction(List<T>? beforeItems, int beforeIndex, string description) =>
-		undoRedoProvider == null || beforeItems == null || _restoringThreads.ContainsKey(Environment.CurrentManagedThreadId)
+		undoRedoProvider == null || beforeItems == null || UndoRedoRestoreGuard.IsRestoring(undoRedoProvider)
 			? null
 			: new(this, beforeIndex, beforeItems, _currentIndex, [.. _items], description);
 

@@ -41,7 +41,7 @@ Perfect for applications that need robust navigation management, such as:
 - ✅ Configurable history size limits
 - ✅ State change notifications
 - ✅ Error handling during undo/redo operations
-- ✅ Redirects made by a `NavigationChanged` handler during an undo or redo are not recorded as new actions, so the redo history survives them
+- ✅ Navigations made by a `NavigationChanged` handler during an undo or redo, on that stack or on any other stack sharing its undo/redo provider, are not recorded as new actions, so the redo history survives them
 - ✅ If a `NavigationChanged` handler throws during an undo or redo, the stack and its history go back to where they were, and a second `NavigationChanged` tells the handlers that already ran, before the exception propagates
 
 ### Persistence

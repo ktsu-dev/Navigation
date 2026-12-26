@@ -2,6 +2,7 @@
 
 Changes since v1.5.2:
 
+- [patch] Keep the redo history when a handler navigates a sibling stack during undo (Claude)
 - Cover the netstandard link loop and long-link paths, and drop the empty namespace (Claude)
 - Keep a state file's mode and symlink on the netstandard assets [patch] (Claude)
 - Raise the undo provider's StateChanged without the stack's lock held [patch] (Claude)

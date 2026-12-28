@@ -22,10 +22,22 @@ using ktsu.UndoRedo.Models;
 /// its own a failed undo would leave the action on the redo stack as though it had been undone. The
 /// adapter moves it back without running it again.
 /// </para>
+/// <para>
+/// One provider can be shared by several stacks on several threads, as <see cref="NavigationStackFactory"/>
+/// shares its default provider. The history is changed only under a lock, but an action's
+/// <see cref="IUndoableAction.Undo"/> or <see cref="IUndoableAction.Execute"/> runs after the lock is released:
+/// it takes its stack's lock, and a stack calls <see cref="RegisterAction"/> while holding its own locks, so
+/// running it under this one could deadlock.
+/// </para>
 /// </remarks>
 public class SimpleUndoRedoProvider : IUndoRedoProvider
 {
 	private readonly UndoRedoService _service;
+
+	/// <summary>
+	/// Guards <see cref="_service"/>, which is not thread-safe on its own (ktsu-dev/Navigation#89)
+	/// </summary>
+	private readonly Lock _sync = new();
 
 	/// <summary>
 	/// Initializes a new instance of the <see cref="SimpleUndoRedoProvider"/> class
@@ -45,10 +57,28 @@ public class SimpleUndoRedoProvider : IUndoRedoProvider
 	}
 
 	/// <inheritdoc />
-	public bool CanUndo => _service.CanUndo;
+	public bool CanUndo
+	{
+		get
+		{
+			lock (_sync)
+			{
+				return _service.CanUndo;
+			}
+		}
+	}
 
 	/// <inheritdoc />
-	public bool CanRedo => _service.CanRedo;
+	public bool CanRedo
+	{
+		get
+		{
+			lock (_sync)
+			{
+				return _service.CanRedo;
+			}
+		}
+	}
 
 	/// <inheritdoc />
 	public event EventHandler? StateChanged;
@@ -58,29 +88,48 @@ public class SimpleUndoRedoProvider : IUndoRedoProvider
 	{
 		Ensure.NotNull(action);
 
-		_service.Execute(new RegisteredAction(action, description));
+		lock (_sync)
+		{
+			_service.Execute(new RegisteredAction(action, description));
+		}
+
 		OnStateChanged();
 	}
 
 	/// <inheritdoc />
 	public bool Undo()
 	{
-		if (!_service.CanUndo)
+		RegisteredAction current;
+		lock (_sync)
 		{
-			return false;
-		}
+			if (!_service.CanUndo)
+			{
+				return false;
+			}
 
-		RegisteredAction current = (RegisteredAction)_service.Commands[_service.CurrentPosition];
+			// Move the position without running the action, which runs below once the lock is released
+			current = (RegisteredAction)_service.Commands[_service.CurrentPosition];
+			current.SkipNextUndo();
+			_service.Undo();
+		}
 
 		try
 		{
-			_service.Undo();
+			current.Action.Undo();
 		}
 		catch
 		{
-			// The service has already moved past the action. Put it back without running it again.
-			current.SkipNextExecute();
-			_service.Redo();
+			lock (_sync)
+			{
+				// Put the action back without running it again, unless another thread has already moved the history
+				// on, for example by registering an action that dropped it from the redo stack
+				if (_service.CanRedo && ReferenceEquals(_service.Commands[_service.CurrentPosition + 1], current))
+				{
+					current.SkipNextExecute();
+					_service.Redo();
+				}
+			}
+
 			throw;
 		}
 
@@ -91,22 +140,36 @@ public class SimpleUndoRedoProvider : IUndoRedoProvider
 	/// <inheritdoc />
 	public bool Redo()
 	{
-		if (!_service.CanRedo)
+		RegisteredAction next;
+		lock (_sync)
 		{
-			return false;
-		}
+			if (!_service.CanRedo)
+			{
+				return false;
+			}
 
-		RegisteredAction next = (RegisteredAction)_service.Commands[_service.CurrentPosition + 1];
+			// Move the position without running the action, which runs below once the lock is released
+			next = (RegisteredAction)_service.Commands[_service.CurrentPosition + 1];
+			next.SkipNextExecute();
+			_service.Redo();
+		}
 
 		try
 		{
-			_service.Redo();
+			next.Action.Execute();
 		}
 		catch
 		{
-			// The service has already moved past the action. Put it back without undoing it.
-			next.SkipNextUndo();
-			_service.Undo();
+			lock (_sync)
+			{
+				// Put the action back without undoing it, unless another thread has already moved the history on
+				if (_service.CanUndo && ReferenceEquals(_service.Commands[_service.CurrentPosition], next))
+				{
+					next.SkipNextUndo();
+					_service.Undo();
+				}
+			}
+
 			throw;
 		}
 
@@ -117,7 +180,11 @@ public class SimpleUndoRedoProvider : IUndoRedoProvider
 	/// <inheritdoc />
 	public void Clear()
 	{
-		_service.Clear();
+		lock (_sync)
+		{
+			_service.Clear();
+		}
+
 		OnStateChanged();
 	}
 
@@ -125,24 +192,34 @@ public class SimpleUndoRedoProvider : IUndoRedoProvider
 	/// Gets the current undo stack for debugging or inspection
 	/// </summary>
 	/// <returns>A read-only list of undoable actions, ending with the one the next undo would run</returns>
-	public IReadOnlyList<IUndoableAction> GetUndoStack() =>
-		_service.Commands
-			.Take(_service.CurrentPosition + 1)
-			.Select(Unwrap)
-			.ToList()
-			.AsReadOnly();
+	public IReadOnlyList<IUndoableAction> GetUndoStack()
+	{
+		lock (_sync)
+		{
+			return _service.Commands
+				.Take(_service.CurrentPosition + 1)
+				.Select(Unwrap)
+				.ToList()
+				.AsReadOnly();
+		}
+	}
 
 	/// <summary>
 	/// Gets the current redo stack for debugging or inspection
 	/// </summary>
 	/// <returns>A read-only list of undoable actions, ending with the one the next redo would run</returns>
-	public IReadOnlyList<IUndoableAction> GetRedoStack() =>
-		_service.Commands
-			.Skip(_service.CurrentPosition + 1)
-			.Reverse()
-			.Select(Unwrap)
-			.ToList()
-			.AsReadOnly();
+	public IReadOnlyList<IUndoableAction> GetRedoStack()
+	{
+		lock (_sync)
+		{
+			return _service.Commands
+				.Skip(_service.CurrentPosition + 1)
+				.Reverse()
+				.Select(Unwrap)
+				.ToList()
+				.AsReadOnly();
+		}
+	}
 
 	/// <summary>
 	/// Raises the state changed event

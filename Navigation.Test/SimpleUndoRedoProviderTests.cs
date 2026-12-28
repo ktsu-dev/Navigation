@@ -3,6 +3,7 @@
 namespace ktsu.Navigation.Test;
 
 using ktsu.Navigation.Contracts;
+using ktsu.Navigation.Models;
 using ktsu.Navigation.Services;
 
 [TestClass]
@@ -214,5 +215,90 @@ public class SimpleUndoRedoProviderTests
 		action.FailExecute = false;
 		Assert.IsTrue(provider.Redo());
 		Assert.AreEqual("undo a,execute a", string.Join(",", log));
+	}
+
+	/// <summary>
+	/// An action whose undo and redo ask the provider something from another thread, which can only answer if the
+	/// provider does not hold its lock while the action runs.
+	/// </summary>
+	private sealed class ProviderQueryingAction(SimpleUndoRedoProvider provider) : IUndoableAction
+	{
+		public string Description => "query";
+
+		public bool Answered { get; private set; } = true;
+
+		public void Execute() => Answered &= Task.Run(() => provider.GetUndoStack()).Wait(TimeSpan.FromSeconds(10));
+
+		public void Undo() => Answered &= Task.Run(() => provider.GetRedoStack()).Wait(TimeSpan.FromSeconds(10));
+	}
+
+	[TestMethod]
+	public void SharedProvider_ConcurrentNavigationOnTwoStacks_RecordsEveryAction()
+	{
+		// ktsu-dev/Navigation#89: the factory gives every stack the same default provider
+		const int perStack = 5000;
+		SimpleUndoRedoProvider provider = new(2 * perStack);
+		NavigationStackFactory factory = new(provider);
+		INavigation<NavigationItem> a = factory.CreateNavigationStack<NavigationItem>(provider);
+		INavigation<NavigationItem> b = factory.CreateNavigationStack<NavigationItem>(provider);
+
+		Parallel.Invoke(
+			() =>
+			{
+				for (int i = 0; i < perStack; i++)
+				{
+					a.NavigateTo(new NavigationItem($"a{i}", "A"));
+				}
+			},
+			() =>
+			{
+				for (int i = 0; i < perStack; i++)
+				{
+					b.NavigateTo(new NavigationItem($"b{i}", "B"));
+				}
+			});
+
+		Assert.HasCount(2 * perStack, provider.GetUndoStack());
+		Assert.IsEmpty(provider.GetRedoStack());
+	}
+
+	[TestMethod]
+	public void SharedProvider_UndoWhileNavigating_NeitherDeadlocksNorThrows()
+	{
+		SimpleUndoRedoProvider provider = new(100_000);
+		Navigation<NavigationItem> stack = new(provider);
+		stack.NavigateTo(new NavigationItem("start", "Start"));
+
+		Task navigating = Task.Run(() =>
+		{
+			for (int i = 0; i < 2000; i++)
+			{
+				stack.NavigateTo(new NavigationItem($"n{i}", "N"));
+			}
+		});
+		Task undoing = Task.Run(() =>
+		{
+			for (int i = 0; i < 2000; i++)
+			{
+				provider.Undo();
+				_ = provider.CanRedo;
+				_ = provider.GetRedoStack();
+			}
+		});
+
+		Assert.IsTrue(Task.WaitAll([navigating, undoing], TimeSpan.FromSeconds(60)), "Undo and NavigateTo deadlocked");
+	}
+
+	[TestMethod]
+	public void UndoAndRedo_RunTheActionWithoutHoldingTheProviderLock()
+	{
+		SimpleUndoRedoProvider provider = new();
+		ProviderQueryingAction action = new(provider);
+		provider.RegisterAction(action, action.Description);
+
+		Assert.IsTrue(provider.Undo());
+		Assert.IsTrue(provider.Redo());
+
+		Assert.IsTrue(action.Answered, "The provider held its lock while the action ran");
 	}
 }

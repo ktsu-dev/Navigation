@@ -20,8 +20,8 @@ public class NavigationStackFactory(IUndoRedoProvider? defaultUndoRedoProvider =
 	/// Creates a new navigation stack with the default providers
 	/// </summary>
 	/// <typeparam name="T">The type of navigation items</typeparam>
-	/// <returns>A new navigation stack instance</returns>
-	public INavigation<T> CreateNavigationStack<T>() where T : class, INavigationItem
+	/// <returns>A new navigation stack instance, which saves and loads through the resolved persistence provider if there is one</returns>
+	public IPersistentNavigation<T> CreateNavigationStack<T>() where T : class, INavigationItem
 	{
 		IPersistenceProvider<T>? persistenceProvider = serviceProvider?.Invoke(typeof(IPersistenceProvider<T>)) as IPersistenceProvider<T>;
 		IUndoRedoProvider? undoRedoProvider = serviceProvider?.Invoke(typeof(IUndoRedoProvider)) as IUndoRedoProvider ?? defaultUndoRedoProvider;
@@ -37,7 +37,7 @@ public class NavigationStackFactory(IUndoRedoProvider? defaultUndoRedoProvider =
 	/// <param name="persistenceProvider">The persistence provider to use</param>
 	/// <returns>A new navigation stack instance</returns>
 	[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "<Pending>")]
-	public INavigation<T> CreateNavigationStack<T>(IUndoRedoProvider? undoRedoProvider, IPersistenceProvider<T>? persistenceProvider) where T : class, INavigationItem => new Navigation<T>(undoRedoProvider, persistenceProvider);
+	public IPersistentNavigation<T> CreateNavigationStack<T>(IUndoRedoProvider? undoRedoProvider, IPersistenceProvider<T>? persistenceProvider) where T : class, INavigationItem => new Navigation<T>(undoRedoProvider, persistenceProvider);
 
 	/// <summary>
 	/// Creates a new navigation stack with only an undo/redo provider
@@ -54,7 +54,7 @@ public class NavigationStackFactory(IUndoRedoProvider? defaultUndoRedoProvider =
 	/// <typeparam name="T">The type of navigation items</typeparam>
 	/// <param name="persistenceProvider">The persistence provider to use</param>
 	/// <returns>A new navigation stack instance</returns>
-	public INavigation<T> CreateNavigationStack<T>(IPersistenceProvider<T> persistenceProvider) where T : class, INavigationItem => new Navigation<T>(defaultUndoRedoProvider, persistenceProvider);
+	public IPersistentNavigation<T> CreateNavigationStack<T>(IPersistenceProvider<T> persistenceProvider) where T : class, INavigationItem => new Navigation<T>(defaultUndoRedoProvider, persistenceProvider);
 
 	/// <summary>
 	/// Creates a basic navigation stack without any providers

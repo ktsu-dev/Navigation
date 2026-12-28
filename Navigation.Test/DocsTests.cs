@@ -15,6 +15,13 @@ public class DocsTests
 		"CreateBasicNavigation<",
 		"FromNavigation(",
 		"NavigationEventHandler",
+
+		// Persistence is reached through IPersistentNavigation<T>, which needs no cast to the concrete class, and
+		// nothing saves automatically (ktsu-dev/Navigation#76)
+		"is Navigation<",
+		"((Navigation<",
+		"automatically trigger persistence",
+		"happens automatically",
 	];
 
 	[TestMethod]

@@ -219,7 +219,7 @@ else
 navigationStack.NavigateTo(new NavigationItem("home", "Home"));
 navigationStack.NavigateTo(new NavigationItem("products", "Products"));
 
-// Save state (happens automatically, but can be done manually)
+// Save state. Nothing saves automatically, so save whenever the state should survive a restart
 await navigationStack.SaveStateAsync();
 Console.WriteLine("Navigation state saved");
 ```
@@ -272,11 +272,11 @@ var fullStack = factory.CreateNavigationStack<NavigationItem>(
 ```csharp
 public class WebNavigationManager
 {
-    private readonly INavigation<WebPageNavigationItem> _navigationStack;
+    private readonly IPersistentNavigation<WebPageNavigationItem> _navigationStack;
     private readonly ILogger<WebNavigationManager> _logger;
 
     public WebNavigationManager(
-        INavigation<WebPageNavigationItem> navigationStack,
+        IPersistentNavigation<WebPageNavigationItem> navigationStack,
         ILogger<WebNavigationManager> logger)
     {
         _navigationStack = navigationStack;
@@ -301,10 +301,7 @@ public class WebNavigationManager
         _navigationStack.NavigateTo(item);
 
         // Save state for session persistence
-        if (_navigationStack is Navigation<WebPageNavigationItem> stack)
-        {
-            await stack.SaveStateAsync();
-        }
+        await _navigationStack.SaveStateAsync();
 
         _logger.LogInformation("Navigated to {Url} with title {Title}", url, title);
     }
@@ -342,19 +339,16 @@ public class WebNavigationManager
 
     public async Task RestoreSessionAsync()
     {
-        if (_navigationStack is Navigation<WebPageNavigationItem> stack)
+        var restored = await _navigationStack.LoadStateAsync();
+        if (restored)
         {
-            var restored = await stack.LoadStateAsync();
-            if (restored)
-            {
-                _logger.LogInformation("Session restored with {Count} pages", _navigationStack.Count);
+            _logger.LogInformation("Session restored with {Count} pages", _navigationStack.Count);
 
-                // Navigate to the current page
-                var current = _navigationStack.Current;
-                if (current != null)
-                {
-                    await UpdateBrowserHistoryAsync(current);
-                }
+            // Navigate to the current page
+            var current = _navigationStack.Current;
+            if (current != null)
+            {
+                await UpdateBrowserHistoryAsync(current);
             }
         }
     }
@@ -437,12 +431,12 @@ public class ViewNavigationItem : INavigationItem
 
 public class DesktopNavigationService
 {
-    private readonly INavigation<ViewNavigationItem> _navigationStack;
+    private readonly IPersistentNavigation<ViewNavigationItem> _navigationStack;
     private readonly IServiceProvider _serviceProvider;
     private readonly Window _mainWindow;
 
     public DesktopNavigationService(
-        INavigation<ViewNavigationItem> navigationStack,
+        IPersistentNavigation<ViewNavigationItem> navigationStack,
         IServiceProvider serviceProvider,
         Window mainWindow)
     {
@@ -478,10 +472,7 @@ public class DesktopNavigationService
         _navigationStack.NavigateTo(item);
 
         // Save navigation state
-        if (_navigationStack is Navigation<ViewNavigationItem> stack)
-        {
-            await stack.SaveStateAsync();
-        }
+        await _navigationStack.SaveStateAsync();
     }
 
     public async Task NavigateToViewAsync<TView>(object? parameter = null) where TView : UserControl
@@ -500,10 +491,7 @@ public class DesktopNavigationService
 
         _navigationStack.NavigateTo(item);
 
-        if (_navigationStack is Navigation<ViewNavigationItem> stack)
-        {
-            await stack.SaveStateAsync();
-        }
+        await _navigationStack.SaveStateAsync();
     }
 
     public void GoBack()

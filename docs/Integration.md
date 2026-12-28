@@ -18,11 +18,11 @@ public void ConfigureServices(IServiceCollection services)
     services.AddScoped<NavigationStackFactory>();
 
     // Register navigation stacks
-    services.AddScoped<INavigation<PageNavigationItem>>(provider =>
+    services.AddScoped<IPersistentNavigation<PageNavigationItem>>(provider =>
     {
         var factory = provider.GetRequiredService<NavigationStackFactory>();
         var persistenceProvider = provider.GetRequiredService<IPersistenceProvider<PageNavigationItem>>();
-        return factory.CreateNavigation(persistenceProvider);
+        return factory.CreateNavigationStack(persistenceProvider);
     });
 
     // Register custom navigation items
@@ -34,9 +34,9 @@ public void ConfigureServices(IServiceCollection services)
 [Route("api/[controller]")]
 public class NavigationController : ControllerBase
 {
-    private readonly INavigation<PageNavigationItem> _navigationStack;
+    private readonly IPersistentNavigation<PageNavigationItem> _navigationStack;
 
-    public NavigationController(INavigation<PageNavigationItem> navigationStack)
+    public NavigationController(IPersistentNavigation<PageNavigationItem> navigationStack)
     {
         _navigationStack = navigationStack;
     }
@@ -47,10 +47,7 @@ public class NavigationController : ControllerBase
         var item = new PageNavigationItem(request.Id, request.DisplayName, request.Url);
         _navigationStack.NavigateTo(item);
 
-        if (_navigationStack is Navigation<PageNavigationItem> stack)
-        {
-            await stack.SaveStateAsync();
-        }
+        await _navigationStack.SaveStateAsync();
 
         return Ok();
     }
@@ -579,7 +576,7 @@ public class NavigationIntegrationTests
 {
     private Mock<IUndoRedoProvider> _mockUndoRedoProvider;
     private Mock<IPersistenceProvider<NavigationItem>> _mockPersistenceProvider;
-    private INavigation<NavigationItem> _navigationStack;
+    private IPersistentNavigation<NavigationItem> _navigationStack;
 
     [TestInitialize]
     public void Setup()
@@ -616,7 +613,7 @@ public class NavigationIntegrationTests
         _navigationStack.NavigateTo(item);
 
         // Act
-        await ((Navigation<NavigationItem>)_navigationStack).SaveStateAsync();
+        await _navigationStack.SaveStateAsync();
 
         // Assert
         _mockPersistenceProvider.Verify(p => p.SaveStateAsync(

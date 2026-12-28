@@ -25,7 +25,7 @@ using ktsu.Navigation.Models;
 /// </remarks>
 /// <param name="undoRedoProvider">Optional undo/redo provider</param>
 /// <param name="persistenceProvider">Optional persistence provider</param>
-public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersistenceProvider<T>? persistenceProvider = null) : INavigation<T> where T : class, INavigationItem
+public class Navigation<T>(IUndoRedoProvider? undoRedoProvider = null, IPersistenceProvider<T>? persistenceProvider = null) : IPersistentNavigation<T> where T : class, INavigationItem
 {
 	private readonly List<T> _items = [];
 	private int _currentIndex = -1;

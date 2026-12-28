@@ -101,11 +101,11 @@ if (await navigationStack.LoadStateAsync())
     Console.WriteLine("Navigation state restored from previous session");
 }
 
-// Navigation operations automatically trigger persistence
+// Navigation does not save by itself
 navigationStack.NavigateTo(homeItem);
 navigationStack.NavigateTo(aboutItem);
 
-// Manually save state if needed
+// Save whenever the state should survive a restart
 await navigationStack.SaveStateAsync();
 ```
 
@@ -234,9 +234,9 @@ var factory = new NavigationStackFactory(
 ```csharp
 public class NavigationManager<T> where T : class, INavigationItem
 {
-    private readonly INavigation<T> _navigationStack;
+    private readonly IPersistentNavigation<T> _navigationStack;
 
-    public NavigationManager(INavigation<T> navigationStack)
+    public NavigationManager(IPersistentNavigation<T> navigationStack)
     {
         _navigationStack = navigationStack;
         _navigationStack.NavigationChanged += OnNavigationChanged;
@@ -259,10 +259,7 @@ public class NavigationManager<T> where T : class, INavigationItem
 
     private async Task SaveNavigationStateAsync()
     {
-        if (_navigationStack is Navigation<T> stack)
-        {
-            await stack.SaveStateAsync();
-        }
+        await _navigationStack.SaveStateAsync();
     }
 
     private void OnNavigationChanged(object sender, NavigationEventArgs<T> e)
@@ -277,17 +274,14 @@ public class NavigationManager<T> where T : class, INavigationItem
 ### Error Handling
 
 ```csharp
-public async Task<bool> SafeNavigateAsync<T>(INavigation<T> stack, T item)
+public async Task<bool> SafeNavigateAsync<T>(IPersistentNavigation<T> stack, T item)
     where T : class, INavigationItem
 {
     try
     {
         stack.NavigateTo(item);
 
-        if (stack is Navigation<T> persistentStack)
-        {
-            await persistentStack.SaveStateAsync();
-        }
+        await stack.SaveStateAsync();
 
         return true;
     }
